@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Gamified Working-Memory Task</title>
+    <style>
+        :root {
+            --bg-color: #1e1e24;
+            --grid-bg-even: #2a2a35;
+            --grid-bg-odd: #343444;
+            --text-color: #ffffff;
+            --accent-flash-1: #ff5964;
+            --accent-flash-2: #35a7ff;
+            --accent-flash-3: #38b000;
+            --correct-color: #00f5d4;
+            --wrong-color: #ff0054;
+        }
+
+        body {
+            margin: 0;
+            padding: 10px;
+            background-color: var(--bg-color);
+            color: var(--text-color);
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 95vh;
+            box-sizing: border-box;
+            touch-action: manipulation;
+            /* Optimizes mobile double-tap zoom delay */
+        }
+
+        #status-panel {
+            text-align: center;
+            margin-bottom: 15px;
+            width: 100%;
+            max-width: 500px;
+        }
+
+        #instructions {
+            font-size: 1.1rem;
+            color: #ccc;
+            margin-bottom: 8px;
+            min-height: 48px;
+            line-height: 1.4;
+        }
+
+        #timer-display {
+            font-size: 1.8rem;
+            font-weight: bold;
+            color: #ffcc00;
+            visibility: hidden;
+        }
+
+        /* Mobile Responsive Grid Config */
+        /* Mobile Responsive Grid Config */
+        #grid-container {
+            display: grid;
+            grid-template-columns: repeat(6, 1fr);
+            gap: 6px;
+            background: #111;
+            padding: 10px;
+            border-radius: 10px;
+            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+            pointer-events: none;
+            width: 100%;
+            max-width: 450px;
+            box-sizing: border-box;
+        }
+
+        .block {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: calc(1.2rem + 1vw);
+            font-weight: bold;
+            border-radius: 6px;
+            user-select: none;
+            -webkit-user-select: none;
+            transition: background-color 0.15s ease;
+
+            /* CRITICAL FIX: Forces blocks to maintain a 1:1 aspect ratio square, */
+            /* even if completely empty of content/digits */
+            aspect-ratio: 1 / 1;
+        }
+
+        /* Pattern Styles */
+        .block.even {
+            background-color: var(--grid-bg-even);
+        }
+
+        .block.odd {
+            background-color: var(--grid-bg-odd);
+        }
+
+        /* Dynamic State Classes */
+        .block.flash-1 {
+            background-color: var(--accent-flash-1) !important;
+        }
+
+        .block.flash-2 {
+            background-color: var(--accent-flash-2) !important;
+        }
+
+        .block.flash-3 {
+            background-color: var(--accent-flash-3) !important;
+        }
+
+        .block.correct {
+            background-color: var(--correct-color) !important;
+            color: #000 !important;
+        }
+
+        .block.wrong {
+            background-color: var(--wrong-color) !important;
+            color: #fff !important;
+        }
+    </style>
+</head>
+
+<body>
+
+    <div id="status-panel">
+        <div id="instructions">Tap screen anywhere or press Spacebar to Start</div>
+        <div id="timer-display">Time Left: 5.80s</div>
+    </div>
+
+    <div id="grid-container"></div>
+
+    <script>
+        const GRID_ROWS = 5;
+        const GRID_COLS = 6;
+        const TOTAL_BLOCKS = GRID_ROWS * GRID_COLS;
+        const TARGET_COUNT = 10;
+
+        let gameState = 'IDLE';
+        let blocks = [];
+        let digitPlacements = new Map();
+        let currentTargetDigit = 1;
+        let countdownInterval = null;
+        let flashInterval = null;
+        let timeLeft = 5.8;
+        let executionMistakes = 0;
+
+        const gridContainer = document.getElementById('grid-container');
+        const instructions = document.getElementById('instructions');
+        const timerDisplay = document.getElementById('timer-display');
+
+        function initGrid() {
+            gridContainer.innerHTML = '';
+            blocks = [];
+            for (let i = 0; i < TOTAL_BLOCKS; i++) {
+                const block = document.createElement('div');
+                block.classList.add('block');
+
+                const row = Math.floor(i / GRID_COLS);
+                const col = i % GRID_COLS;
+                if ((row + col) % 2 === 0) {
+                    block.classList.add('even');
+                } else {
+                    block.classList.add('odd');
+                }
+
+                block.dataset.index = i;
+                // Combined listener supporting desktop clicks and mobile touches instantly
+                block.addEventListener('pointerdown', (e) => {
+                    e.preventDefault();
+                    handleBlockClick(i);
+                });
+                gridContainer.appendChild(block);
+                blocks.push(block);
+            }
+        }
+
+        // Global Activation: Targets Spacebar and Screen Taps during IDLE/FINISHED states
+        window.addEventListener('keydown', (e) => {
+            if (e.code === 'Space' && (gameState === 'IDLE' || gameState === 'FINISHED')) {
+                e.preventDefault();
+                startTaskPipeline();
+            }
+        });
+
+        document.body.addEventListener('pointerdown', (e) => {
+            if ((gameState === 'IDLE' || gameState === 'FINISHED') && !gridContainer.contains(e.target)) {
+                startTaskPipeline();
+            }
+        });
+
+        function startTaskPipeline() {
+            gameState = 'COLOR_FLASH';
+            currentTargetDigit = 1;
+            executionMistakes = 0;
+            gridContainer.style.pointerEvents = 'none';
+            timerDisplay.style.visibility = 'hidden';
+            instructions.textContent = 'Concentrate...';
+
+            initGrid();
+            assignRandomDigits();
+
+            const flashDuration = Math.random() * (3.5 - 1.75) + 1.75;
+            runColorFlashingEffect();
+
+            setTimeout(() => {
+                clearInterval(flashInterval);
+                clearFlashClasses();
+
+                gameState = 'DIGIT_FLASH';
+                revealDigits();
+
+                setTimeout(() => {
+                    hideDigits();
+                    gameState = 'DELAY';
+
+                    setTimeout(() => {
+                        activateRecallPhase();
+                    }, 1000);
+                }, 2000);
+            }, flashDuration * 1000);
+        }
+
+        function assignRandomDigits() {
+            digitPlacements.clear();
+            const indices = Array.from({ length: TOTAL_BLOCKS }, (_, i) => i);
+            for (let i = indices.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [indices[i], indices[j]] = [indices[j], indices[i]];
+            }
+            for (let d = 1; d <= TARGET_COUNT; d++) {
+                digitPlacements.set(d, indices[d - 1]);
+            }
+        }
+
+        function runColorFlashingEffect() {
+            flashInterval = setInterval(() => {
+                clearFlashClasses();
+                const countToFlash = Math.floor(Math.random() * 3) + 3;
+                for (let i = 0; i < countToFlash; i++) {
+                    const randBlockIndex = Math.floor(Math.random() * TOTAL_BLOCKS);
+                    const randColorBit = Math.floor(Math.random() * 3) + 1;
+                    blocks[randBlockIndex].classList.add(`flash-${randColorBit}`);
+                }
+            }, 200);
+        }
+
+        function clearFlashClasses() {
+            blocks.forEach(b => b.classList.remove('flash-1', 'flash-2', 'flash-3'));
+        }
+
+        function revealDigits() {
+            digitPlacements.forEach((blockIndex, digit) => {
+                blocks[blockIndex].textContent = digit;
+            });
+        }
+
+        function hideDigits() {
+            blocks.forEach(b => b.innerHTML = '&nbsp;');
+
+        }
+
+        function activateRecallPhase() {
+            gameState = 'RECALL';
+            updateInstructionTarget();
+            gridContainer.style.pointerEvents = 'auto';
+
+            timeLeft = 6.8;
+            timerDisplay.style.visibility = 'visible';
+            timerDisplay.textContent = `Time Left: ${timeLeft.toFixed(2)}s`;
+
+            const startTime = performance.now();
+            countdownInterval = requestAnimationFrame(function updateTimer(now) {
+                if (gameState !== 'RECALL') return;
+
+                const elapsed = (now - startTime) / 1000;
+                timeLeft = Math.max(0, 5.8 - elapsed);
+                timerDisplay.textContent = `Time Left: ${timeLeft.toFixed(2)}s`;
+
+                if (timeLeft <= 0) {
+                    terminateGame(false, 'Time Expired!');
+                } else {
+                    countdownInterval = requestAnimationFrame(updateTimer);
+                }
+            });
+        }
+
+        function updateInstructionTarget() {
+            if (currentTargetDigit <= TARGET_COUNT) {
+                instructions.textContent = `Click Target Digit: ${currentTargetDigit} \n(Mistakes: ${executionMistakes}/2)`;
+            }
+        }
+
+        function handleBlockClick(blockIndex) {
+            if (gameState !== 'RECALL') return;
+
+            const expectedBlockIndex = digitPlacements.get(currentTargetDigit);
+
+            if (blockIndex === expectedBlockIndex) {
+                // Correct Choice Logic
+                blocks[blockIndex].textContent = currentTargetDigit;
+                blocks[blockIndex].classList.add('correct');
+            } else {
+                // Wrong Choice Logic: Reveal missing digit on the wrong cell, color it red
+                executionMistakes++;
+                blocks[expectedBlockIndex].textContent = currentTargetDigit;
+                blocks[expectedBlockIndex].classList.add('wrong');
+
+                if (executionMistakes >= 2) {
+                    terminateGame(false, 'Game Over! Too many failed attempts.');
+                    return;
+                }
+            }
+
+            // Always increment target on selection, limiting users to one attempt per digit
+            currentTargetDigit++;
+
+            if (currentTargetDigit > TARGET_COUNT) {
+                terminateGame(true, 'Success! Evaluation Complete.');
+            } else {
+                updateInstructionTarget();
+            }
+        }
+
+        function terminateGame(isSuccess, message) {
+            gameState = 'FINISHED';
+            cancelAnimationFrame(countdownInterval);
+            gridContainer.style.pointerEvents = 'none';
+
+            instructions.innerHTML = `${message}<br><span style="font-size:0.9rem; color:#aaa;">Tap background or Spacebar to restart</span>`;
+
+            // Auto-reveal remaining hidden items for verification on game termination
+            digitPlacements.forEach((blockIndex, digit) => {
+                if (!blocks[blockIndex].classList.contains('correct') && !blocks[blockIndex].classList.contains('wrong')) {
+                    blocks[blockIndex].textContent = digit;
+                    blocks[blockIndex].style.color = 'rgba(255,255,255,0.25)';
+                }
+            });
+        }
+
+        initGrid();
+    </script>
+</body>
+
+</html>
